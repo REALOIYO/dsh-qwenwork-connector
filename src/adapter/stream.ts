@@ -294,9 +294,21 @@ export async function* toStreamChunks(
   const textBuffer = new Map<number, string>()
   const reasoningBuffer = new Map<number, string>()
 
-  /** 上游 tool call 累积：index -> {id, name, args} */
-  const toolCalls = new Map<number, { id: string; name: string; args: string }>()
-  const toolIndexes = new Map<number, number>()
+  interface ToolSlot {
+    /** 上游给的 id。首帧常常不给，此时为空串，出站时才兜底占位。 */
+    id: string
+    name: string
+    args: string
+    /** 槽序号，占位 id 用它，保证同一个槽每次出站拿到同一个占位。 */
+    seq: number
+    /** 该槽的 DSH 块 index。跟着槽走，不跟着上游 index —— 同一个上游
+     *  index 换 id 后会有两个块，用上游 index 反查会拿到后一个。 */
+    blockIndex: number
+  }
+  /** 上游 tool call 累积：index -> 当前开着的槽 */
+  const toolCalls = new Map<number, ToolSlot>()
+  /** 这个请求里出现过的所有槽，含因同 index 换 id 而定稿的旧槽 */
+  const allTools: ToolSlot[] = []
   let sawToolCall = false
   let finishReason = ''
   let usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number } | null = null
@@ -389,7 +401,26 @@ export async function* toStreamChunks(
       if (!id && !name && !args) continue
 
       let slot = toolCalls.get(upstreamIndex)
-      if (!slot) {
+      // 同一个 index 上出现**另一个 id**，说明这是两个调用挤进了同一个槽
+      // （照 magpie `events` 的 native 处理，0.2.65 / plugins#930）。
+      //
+      // 不拆的后果实测过：第二个调用的参数会接在第一个后面拼成
+      // `{"a"}{"b"}`，JSON 解析不出来，工具结果还会配错 id。
+      //
+      // 判据只看「两个都非空的 id 不同」：上游常常先用一帧给 name、不给 id，
+      // 后面几帧才补真实 id，那是**同一个**调用在续写。没给 id 的帧一律
+      // 算续写，否则每来一帧就新开一个调用。
+      const reused = slot !== undefined && id !== '' && slot.id !== '' && id !== slot.id
+      if (slot === undefined || reused) {
+        // 换槽时旧调用必须先收口：它的 block-start 早发出去了，
+        // 不收口 DSH 的 assembler 会一直等这个块，整轮卡住。
+        if (reused && slot !== undefined) {
+          yield {
+            type: 'block-end',
+            index: slot.blockIndex,
+            block: { type: 'tool-call', id: slot.id || `call_${slot.seq}`, name: slot.name, arguments: slot.args },
+          }
+        }
         // 这里**不要**顺手把还开着的 text/reasoning 块收口。
         //
         // DSH 的 BlockAssembler（dsh-llm/lib/types/assembler.js）是按 index
@@ -399,11 +430,12 @@ export async function* toStreamChunks(
         // 反过来，在这里收口是有害的：模型常在正文流中间发起工具调用，
         // 收口会把一段连续正文切成多个 text 块（实测 1 块变 3 块）。
         // 真实约束只有一条：block-start 必须配到 block-end，见函数末尾。
-        slot = { id: id || `call_${upstreamIndex}_${toolCalls.size}`, name: '', args: '' }
-        toolCalls.set(upstreamIndex, slot)
-        toolIndexes.set(upstreamIndex, nextIndex++)
+        const created: ToolSlot = { id, name, args: '', seq: allTools.length, blockIndex: nextIndex++ }
+        slot = created
+        allTools.push(created)
+        toolCalls.set(upstreamIndex, created)
         sawToolCall = true
-        yield { type: 'block-start', index: toolIndexes.get(upstreamIndex)!, blockType: 'tool-call' }
+        yield { type: 'block-start', index: slot.blockIndex, blockType: 'tool-call' }
       }
       // 上游常常先用一帧给 name/空 id，后面几帧才补真实 id。
       // 所以只要这一帧带了 id 就覆盖掉占位值——
@@ -415,8 +447,9 @@ export async function* toStreamChunks(
       if (args) slot.args += args
       yield {
         type: 'tool-call-delta',
-        index: toolIndexes.get(upstreamIndex)!,
-        id: slot.id,
+        index: slot.blockIndex,
+        // 没给 id 时用槽序号兜底，同一槽每帧拿到同一个占位
+        id: slot.id || `call_${slot.seq}`,
         ...(name ? { name } : {}),
         argumentsDelta: args,
       }
@@ -464,14 +497,19 @@ export async function* toStreamChunks(
   // 删块**——start 配不到 end，DSH 的 assembler 会一直等这个块收口。
   // 做法是照常补发 block-end（让块成对），但把整轮判成错误：
   // 有正文时用户可以拿到内容，没有正文时明确报错让宿主重试。
-  const unnamed = [...toolCalls.values()].filter(slot => slot.name.trim() === '').length
+  // 无名调用的统计要覆盖**所有**槽：因同 index 换 id 而定稿的旧槽已不在
+  // `toolCalls` 里，漏掉它们会放过一个真实的坏调用。
+  const unnamed = allTools.filter(slot => slot.name.trim() === '').length
   const said = [...textBuffer.values()].join('') + [...reasoningBuffer.values()].join('')
 
-  for (const [upstreamIndex, slot] of toolCalls) {
+  // `toolCalls` 只留下每个上游 index 上**当前开着**的槽：被换下来的旧槽
+  // 已经在换槽那一刻就地收口过，这里再发一次会让同一个 index 收到两个
+  // block-end。
+  for (const [, slot] of toolCalls) {
     yield {
       type: 'block-end',
-      index: toolIndexes.get(upstreamIndex)!,
-      block: { type: 'tool-call', id: slot.id, name: slot.name, arguments: slot.args },
+      index: slot.blockIndex,
+      block: { type: 'tool-call', id: slot.id || `call_${slot.seq}`, name: slot.name, arguments: slot.args },
     }
   }
 

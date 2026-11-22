@@ -444,3 +444,64 @@ test('回归：多工具并行时 start/end 必须成对（允许同时打开）
   }
   assert.deepEqual([...starts].sort((a, b) => a - b), [...ends].sort((a, b) => a - b), 'start/end 必须一一配对')
 })
+
+test('回归：同一 index 出现新 id 要拆成两个调用（照上游 0.2.65 / plugins#930）', async () => {
+  // 上游会把两个调用塞进同一个 index：第二个的参数接在第一个后面，
+  // 拼出 `{"a"}{"b"}` 这种解不出来的 JSON，工具结果还会配错 id。
+  const frames = [
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'A', function: { name: 'f1', arguments: '{"a":1}' } }] } }] }),
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'B', function: { name: 'f2', arguments: '{"b":2}' } }] } }] }),
+    frame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+    'data: [DONE]',
+  ].join('\n\n')
+
+  const calls: Array<{ id: string; name: string; arguments: string }> = []
+  for await (const c of toStreamChunks(streamOf(frames), 'm')) {
+    if (c.type === 'block-end' && c.block.type === 'tool-call') calls.push(c.block)
+  }
+
+  assert.equal(calls.length, 2, '两个不同的 id 应拆成两个调用')
+  assert.equal(calls[0]!.id, 'A')
+  assert.equal(calls[0]!.name, 'f1')
+  assert.equal(calls[0]!.arguments, '{"a":1}', '第一个调用的参数不能被第二个污染')
+  assert.equal(calls[1]!.id, 'B')
+  assert.equal(calls[1]!.name, 'f2')
+  assert.equal(calls[1]!.arguments, '{"b":2}')
+})
+
+test('回归：同一 index 的续帧没带 id 时不能误拆', async () => {
+  // 上游常常首帧给 name、后几帧才补 id：那是同一个调用在续写
+  const frames = [
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'f1', arguments: '{"a"' } }] } }] }),
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: ':1}' } }] } }] }),
+    frame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+    'data: [DONE]',
+  ].join('\n\n')
+
+  const calls: Array<{ name: string; arguments: string }> = []
+  for await (const c of toStreamChunks(streamOf(frames), 'm')) {
+    if (c.type === 'block-end' && c.block.type === 'tool-call') calls.push(c.block)
+  }
+  assert.equal(calls.length, 1, '没有新 id 就是同一个调用，不能拆')
+  assert.equal(calls[0]!.name, 'f1')
+  assert.equal(calls[0]!.arguments, '{"a":1}')
+})
+
+test('回归：同 index 换 id 时，两个块的 start/end 都要配对', async () => {
+  const frames = [
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'A', function: { name: 'f1', arguments: '{}' } }] } }] }),
+    frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'B', function: { name: 'f2', arguments: '{}' } }] } }] }),
+    frame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+    'data: [DONE]',
+  ].join('\n\n')
+
+  const starts: number[] = []
+  const ends: number[] = []
+  for await (const c of toStreamChunks(streamOf(frames), 'm')) {
+    if (c.type === 'block-start') starts.push(c.index)
+    if (c.type === 'block-end') ends.push(c.index)
+  }
+  assert.equal(starts.length, 2, '两个调用各开一个块')
+  assert.equal(new Set(starts).size, starts.length, 'block index 不能撞号')
+  assert.deepEqual([...starts].sort((a, b) => a - b), [...ends].sort((a, b) => a - b), 'start/end 必须一一配对')
+})
