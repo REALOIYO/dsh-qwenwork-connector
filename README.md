@@ -88,6 +88,9 @@ dsh plugin --profile desktop add "file:$(pwd)/dsh-qwenwork-connector"
 **提示登录失效？**
 点「移除」，重新登录一次。插件不会自行清除本地数据：登录失败时旧记录保留，重新成功后才覆盖。
 
+**支持 DSH 0.3 吗？**
+支持。0.2.2 起 `engines.dsh` 放宽到 `<0.4.0-0`，`@deepseek-ai/dsh-llm` peer 增加 `^0.3.0-rc.1`，同时兼容 0.2.x 与 0.3.x。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+
 **报「额度已用完」？**
 是千问办公侧账户额度真的耗尽，去官网充值或等续费。
 
