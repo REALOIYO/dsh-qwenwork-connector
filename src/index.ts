@@ -314,6 +314,31 @@ function installRoutes(
         })
       })
 
+      // GET /api/qwenwork/quota — 只读刷新套餐、剩余额度与续费时间（输入框读数用）
+      //
+      // 与 account/sync 共用 AccountStore.sync，但**不重拉模型目录、不写偏好**。
+      // 上游 account-context 是额度余额的权威来源；状态文件里的数字只是上次同步的缓存。
+      // 部分账号失败仍返回 200，accounts 保留可读的账号，errors 逐条给出原因。
+      registerRoute(`${API_PREFIX}/quota`, ['GET'], async () => {
+        await store.load()
+        const { accounts, errors } = await store.sync(cfg.gateway)
+        return json(200, {
+          ok: errors.length === 0,
+          accounts: accounts.map(a => ({
+            uid: a.uid,
+            label: a.label ?? a.uid,
+            plan: a.plan,
+            balance: a.balance,
+            expires: a.expires,
+            quota: a.quota,
+            renewsAt: a.renewsAt,
+            period: a.period,
+            syncedAt: a.syncedAt,
+          })),
+          errors,
+        })
+      })
+
       // POST /api/qwenwork/account/sync — 向上游重拉额度与套餐，顺带重拉模型目录
       //
       // 设置页「刷新」按钮打这里。额度与模型目录都靠上游，用户点一次

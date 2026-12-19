@@ -59,9 +59,11 @@ dsh plugin --profile desktop add "file:$(pwd)/dsh-qwenwork-connector"
 
 | 模型 | 倍率 | 上下文上限 | 视觉 | 思考 |
 |---|---|---|---|---|
-| 标准（flash） | 0.1× | 1M | ✅ | ✅ |
-| 高级（pro） | 1× | 1M | ✅ | ✅ |
-| Qwen3.8-Max | 1.8× | 1M | ✅ | ✅ |
+| 标准（flash） | 0.1× | 1M | ✅ | ✅ 可调 low / high / max |
+| 高级（pro） | 1× | 1M | ✅ | ✅ 可调 low / high / max |
+| DeepSeek-V4.1-Flash（deepseek-flash） | 0.1× | 1M | ✅ | ✅ 可调 low / high / max |
+| DeepSeek-V4-Pro（deepseek-v4-pro） | 0.2× | 1M | ✅ | ✅ 可调 low / high / max |
+| Qwen4-Max / Qwen3.8-Max 等 | 按上游目录 | 1M | ✅ | ✅ 上游未声明档位，跟随上游默认 |
 
 倍率相对标准价，0.1× 即一折。日常对话用标准档，长上下文或需要认真推理再换另外两个。
 
@@ -70,14 +72,16 @@ dsh plugin --profile desktop add "file:$(pwd)/dsh-qwenwork-connector"
 两点需要说明：
 
 - **只有图片输入，没有生图。** 千问办公目前不对外开放图像生成模型。
-- **没有 reasoning effort 可选。** 上游模型列表里 `thinking_config` 为 `null`，未声明任何档位，因此选择器不会出现强度菜单。插件照常带 `enable_thinking: true` 打开思考，只是不传 `reasoning_effort`。上游一旦给出档位，插件会自动跟随显示。
+- **DeepSeek 的思考强度。** 上游模型列表的 `thinking_config` 仍为 `null`。经 2026-12-19 对千问办公网关实测，`deepseek-flash`（DeepSeek-V4.1-Flash）与 `deepseek-v4-pro` 都接受 `reasoning_effort` 的 `low / high / max`：请求实际带上所选档位，流里返回 `reasoning_tokens`。因此仅对这两个上游未声明档位的 DeepSeek 条目登记实测阶梯；选「默认」时不带 `reasoning_effort`，由千问办公决定。推理长度会随输出波动，既有样本不能证明档位带来固定倍率；网关是否按档位限制预算，以官方说明为准。这里**不提供关闭思考**：Flash 对 `enable_thinking:false` 或 `reasoning_effort:none` 仍输出思考，网关对 `off` 返回 400，不能用假档位骗选择器。
+- **其它模型如何显示。** 上游 `thinking_config` 一旦声明了 `efforts`，优先按上游的档位与默认值显示；没有声明的其它模型（如 Qwen、GLM、MiniMax）仍只显示「会思考」，只发 `enable_thinking:true`、不传 `reasoning_effort`，也不猜测其档位。
 
 ---
 
 ## 设置页
 
 - 登录 / 移除账号
-- **刷新** —— 重新拉取剩余额度、套餐信息、下次续费日（额度不会自动更新，需要手动刷新）
+- **输入框剩余额度** —— 会话选中千问办公的模型时，模型选择器左侧显示当前账号的剩余积分；首次自动读取，每 5 分钟只读刷新，也可点 ↻ 立即刷新。额度来自上游 `account-context`（只读，不扣积分）；暂未取到实时值时保留上次数值并标缓存点，不伪装成 0。原生设置页里的余额仍是上次同步的快照。
+- **刷新** —— 设置页可重新拉取剩余额度、套餐信息、下次续费日
 - **上下文长度** —— 按模型分别设置，或留「自动」
 - **模型清单** —— 倍率、视觉、思考能力均实时读自上游，不是本地写死的常量
 
@@ -168,6 +172,13 @@ npm run build        # src/ -> lib/
 npm test             # node --test test/*.test.ts
 npm run typecheck    # tsc --noEmit
 ```
+
+### 额度接口
+
+- `GET /api/qwenwork/status`：读本地状态与当前模型目录，不访问上游。
+- `GET /api/qwenwork/quota`：只读刷新并返回 `accounts[]`（`balance`、`quota.remaining`、`plan`、`syncedAt` 等）；部分账号失败返回 `ok:false` 与 `errors[]`，仍带可用账号。
+- `POST /api/qwenwork/account/sync`：设置页「刷新」，同时重拉额度与模型目录。
+- 以上接口都需要登录后的同源访问；不返回 access/refresh token。凭据仍只保存在本地 `accounts.json`。
 
 ---
 

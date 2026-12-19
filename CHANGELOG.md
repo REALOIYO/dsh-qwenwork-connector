@@ -1,5 +1,13 @@
 # 变更日志
 
+## 0.2.3 — 2026-12-19（本地增强）
+
+- **输入框剩余额度读数**：会话选中千问办公的模型时，在模型选择器左侧显示当前账号剩余积分（如 `979.50 积分`，保留两位小数）。首次进入自动读取，每 5 分钟只读刷新一次，也可点 ↻ 立即刷新；失败时保留上次数值并标出缓存，不会显示成 0。其它 provider 下不渲染也不请求。
+- **只读额度接口** `GET /api/qwenwork/quota`：复用 `AccountStore.sync` 读上游 `account-context`，只更新账号缓存里的套餐/额度/同步时间，不重拉模型目录、不改上下文偏好。
+- **DeepSeek 思考强度**：2026-12-19 实测千问办公网关对 `deepseek-flash`（DeepSeek-V4.1-Flash）和 `deepseek-v4-pro` 接受 `parameters.reasoning_effort=low/high/max`，请求带上所选档位后返回 `reasoning_tokens`。上游目录的 `thinking_config` 仍为 `null`，因此只有这两个模型在目录无档位声明时补上经实测的 `low/high/max`；其它模型仍完全按上游目录，不猜档位。上游一旦声明 `thinking_config`，自动以声明为准。推理长度会随输出波动，不宣称档位带来固定倍率或其预算限制。
+- `off`/`none` 不暴露：实测 Flash 对 `enable_thinking:false`、`reasoning_effort:none` 仍会思考；网关对 `off` 直接拒绝，不能把「不思考」当成可用档位。
+- 测试：补充目录、出站参数及额度组件的回归用例。原 139 项与新增用例全部通过。
+
 ## 0.2.2 — 2026-12-17
 
 补齐 0.2.0 之后未发布的改动，并跟到 DSH 0.3 的兼容范围。
