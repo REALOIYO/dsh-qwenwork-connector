@@ -100,6 +100,21 @@ export const FALLBACK_MODELS: ModelEntry[] = [
 /** 思考档位的强度序，用来给上游给的档位排序。 */
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
+/**
+ * 上游目录没有声明档位、但经由千问办公网关实测确认可用的档位。
+ *
+ * 2026-12-19 实测：`qwork` 的 DeepSeek 条目 `thinking_config` 仍是 `null`，
+ * 但 `agent_chat_generation` 接受 `parameters.reasoning_effort` 的 low / high /
+ * max：请求都会成功，回复里带 reasoning 块和 reasoning_tokens。只登记确认过
+ * 的键和档位，不改其它模型，不猜 off/none（网关对 off 返回 400，Flash 对
+ * none 仍会输出思考）。推理长度会随输出波动，不宣称档位必然带来固定倍率。
+ * 如果上游以后在 `thinking_config` 里声明了档位，一律以上游为准，这张表不参与。
+ */
+const VERIFIED_REASONING_EFFORTS: Readonly<Record<string, readonly string[]>> = {
+  'deepseek-flash': ['low', 'high', 'max'],
+  'deepseek-v4-pro': ['low', 'high', 'max'],
+}
+
 /** 上游列表里的一条（只声明读的字段）。 */
 interface RawModel {
   key?: unknown
@@ -240,7 +255,16 @@ export function toModelEntry(raw: RawModel): ModelEntry | null {
   if (raw.enable === false) return null
 
   const { windows, defaultWindow } = windowsOf(raw)
-  const { isReasoning, efforts, defaultEffort } = thinkingOf(raw)
+  const thinking = thinkingOf(raw)
+  const isReasoning = thinking.isReasoning
+  let efforts = thinking.efforts
+  const defaultEffort = thinking.defaultEffort
+  // 目录没有给档位时，才回落到实测确认过的 DeepSeek 档位。
+  // 上游一旦声明了自己的阶梯，完全听上游的。
+  if (isReasoning && efforts.length === 0 && raw.thinking_config == null) {
+    const verified = VERIFIED_REASONING_EFFORTS[key]
+    if (verified !== undefined) efforts = [...verified]
+  }
   const { rate, rateWas } = rateOf(raw)
 
   const entry: ModelEntry = {

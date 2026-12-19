@@ -236,7 +236,7 @@ export class QwenWorkAdapter {
       const free = m.free === true || m.rate === undefined || m.rate <= 0
       const badge = free
         ? { text: '免费', tone: 'success' as const }
-        : { text: formatRate(m.rate), tone: (m.rate > 1 ? 'info' : 'neutral') as 'info' | 'neutral' }
+        : { text: formatRate(m.rate), tone: ((m.rate ?? 0) > 1 ? 'info' : 'neutral') as 'info' | 'neutral' }
       return {
         provider,
         id: m.key,

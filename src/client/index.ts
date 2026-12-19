@@ -14,12 +14,20 @@
 import { NS, EN, ZH, setLocaleRuntime, text, type LocaleRuntime } from './i18n.ts'
 import { installSettingsNavIcon } from './nav-icon.ts'
 import { QwenWorkSettings } from './page.tsx'
+import { ComposerQuota } from './ComposerQuota.tsx'
 
 /** slot 服务的最小面。 */
 interface Slots {
   inject(name: string, fn: () => unknown): unknown
   register(
-    entry: { name: string; id: string; order: number; locale?: string; label?: () => string },
+    entry: {
+      name: string
+      id: string
+      order: number
+      locale?: string
+      label?: () => string
+      inject?: () => Record<string, unknown>
+    },
     component: unknown,
   ): unknown
 }
@@ -91,6 +99,26 @@ export function apply(ctx: ClientContext): void {
       QwenWorkSettings,
     ),
   )
+
+  // 会话内的剩余额度读数：输入框中模型选择器左侧。仅当本会话选中的
+  // provider 是千问办公时才渲染并请求额度，其它 provider 下完全不出现。
+  // 兼容 `conversation.input.right` 尚不存在的旧宿主：inject 等声明，不抛错。
+  try {
+    ctx.slots.inject('conversation.input.right', () =>
+      ctx.slots.register(
+        {
+          name: 'conversation.input.right',
+          id: 'dsh-qwenwork-connector-composer-quota',
+          order: 3,
+          locale: NS,
+          inject: () => ({ ownedProvider: 'qwenwork' }),
+        },
+        ComposerQuota,
+      ),
+    )
+  } catch {
+    // 输入框读数只是便利；旧宿主没有这个槽位时设置页和其它功能照常。
+  }
 
   // `settings.section` 不投影 icon，宿主会给这一行画兜底齿轮。
   // 认领那一行并换成千问的标；见 nav-icon.ts 里的说明与删除条件。
